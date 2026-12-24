@@ -1,12 +1,14 @@
 name: Set up and deploy Kivren
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
   pages: write
   id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -15,17 +17,25 @@ jobs:
       url: ${{ steps.pages.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Unpack the zip once
+      - name: Replace old files with the zip
         run: |
-          if [ -f kivren.zip ]; then
-            unzip -o kivren.zip -x '.github/*'
-            rm kivren.zip
-            git config user.name github-actions
-            git config user.email github-actions@users.noreply.github.com
-            git add -A
-            git commit -m "Unpack Kivren"
-            git push
+          shopt -s nullglob nocaseglob
+          zips=(kivren*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            test -f web/index.html || { echo "::error::Upload kivren.zip to the main page of the repo, then run this again."; exit 1; }
+            exit 0
           fi
+          tmp=$(mktemp -d)
+          unzip -q "${zips[0]}" -x '.github/*' '__MACOSX/*' -d "$tmp"
+          page=$(find "$tmp" -path '*/web/index.html' | head -n 1)
+          test -n "$page" || { echo "::error::The zip has no web/index.html. Nothing was deleted."; exit 1; }
+          root=$(dirname "$(dirname "$page")")
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
+          cp -a "$root"/. .
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -A
+          git diff --cached --quiet || { git commit -qm "Fresh Kivren files"; git push; }
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web
