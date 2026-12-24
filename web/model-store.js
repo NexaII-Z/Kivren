@@ -85,6 +85,12 @@ export async function importFiles(list, onProgress) {
   const picked = new Map([...list].map((f) => [f.name.replace(/ ?\(\d+\)/, ""), f]));
   const missing = FILES.map((n) => n.split("/").pop()).filter((n) => !picked.has(n));
   if (missing.length) throw new Error(`Also select: ${missing.join(", ")}`);
+  for (const name of FILES.filter((n) => n.endsWith(".json"))) {
+    try { JSON.parse(await picked.get(name).text()); } catch {
+      throw new Error(`${name} is empty or broken (${picked.get(name).size} bytes). Download it again.`);
+    }
+  }
+  if (picked.get("model_q4.onnx_data").size < 500e6) throw new Error("model_q4.onnx_data is incomplete. Download it again.");
   await navigator.storage?.persist?.();
   const cache = await caches.open(CACHE);
   for (const request of await cache.keys()) await cache.delete(request);
