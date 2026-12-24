@@ -1,10 +1,16 @@
-import { AutoProcessor, Qwen3_5ForConditionalGeneration, TextStreamer, InterruptableStoppingCriteria } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4";
+import { env, AutoTokenizer, AutoModelForCausalLM, TextStreamer, InterruptableStoppingCriteria } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4";
+import { prepareModel } from "./model-store.js";
+
+env.allowLocalModels = false;
+env.useBrowserCache = false;
+env.remoteHost = new URL("./", location.href).href;
+env.remotePathTemplate = "model/";
 
 const $ = (id) => document.getElementById(id);
 const SYSTEM = "You are Kivren, a friendly assistant built on Qwen, strongest at coding. Put runnable code in ```python or ```js blocks. Say when you are unsure.";
 const stopper = new InterruptableStoppingCriteria();
 let history = JSON.parse(localStorage.getItem("kivren") || "[]");
-let loaded, busy = false;
+let loading, busy = false;
 
 function add(role, text) {
   const el = document.createElement("div");
@@ -15,21 +21,28 @@ function add(role, text) {
   return el;
 }
 
-async function load() {
-  const size = $("model").value;
-  if (loaded?.size === size) return loaded;
+const status = (text) => { $("status").textContent = text; };
+
+async function start() {
   if (!navigator.gpu) throw new Error("This browser has no WebGPU. Try an up to date Chrome or Safari.");
-  await loaded?.model.dispose();
-  loaded = null;
-  const id = `onnx-community/Qwen3.5-${size}-ONNX`;
-  const progress_callback = (p) => { if (p.status === "progress") $("status").textContent = `Downloading ${p.file}: ${Math.round(p.progress)}%`; };
-  const processor = await AutoProcessor.from_pretrained(id, { progress_callback });
-  const model = await Qwen3_5ForConditionalGeneration.from_pretrained(id, {
-    device: "webgpu",
-    dtype: { embed_tokens: "q4", vision_encoder: "fp16", decoder_model_merged: "q4" },
-    progress_callback,
-  });
-  return (loaded = { size, processor, model });
+  await prepareModel(status);
+  status("Starting the model");
+  localStorage.setItem("kivren-starting", "1");
+  try {
+    const tokenizer = await AutoTokenizer.from_pretrained("kivren");
+    const model = await AutoModelForCausalLM.from_pretrained("kivren", { device: "webgpu", dtype: "q4" });
+    status("Warming up");
+    await model.generate({ ...(await tokenizer("hi")), max_new_tokens: 1 });
+    status("Ready. Answers can be wrong.");
+    return { tokenizer, model };
+  } finally {
+    localStorage.removeItem("kivren-starting");
+  }
+}
+
+function load() {
+  loading ??= start().catch((e) => { loading = null; throw e; });
+  return loading;
 }
 
 async function research(query) {
@@ -72,14 +85,14 @@ async function ask(question) {
       $("status").textContent = "Searching Wikipedia";
       content += "\n\nWikipedia notes (may be unrelated):\n" + await research(question.slice(0, 200));
     }
-    const { processor, model } = await load();
+    const { tokenizer, model } = await load();
     $("status").textContent = "Writing";
     const messages = [{ role: "system", content: SYSTEM }, ...history.slice(-8), { role: "user", content }];
-    const prompt = processor.apply_chat_template(messages, { add_generation_prompt: true, enable_thinking: $("think").checked });
-    const inputs = await processor.tokenizer(prompt, { add_special_tokens: false });
+    const prompt = tokenizer.apply_chat_template(messages, { tokenize: false, add_generation_prompt: true, enable_thinking: $("think").checked });
+    const inputs = await tokenizer(prompt, { add_special_tokens: false });
     let text = "";
     stopper.reset();
-    const streamer = new TextStreamer(processor.tokenizer, {
+    const streamer = new TextStreamer(tokenizer, {
       skip_prompt: true,
       skip_special_tokens: true,
       callback_function: (t) => { text += t; reply.textContent = text; reply.scrollIntoView({ block: "end" }); },
@@ -92,7 +105,7 @@ async function ask(question) {
     $("status").textContent = "Ready. Answers can be wrong.";
   } catch (e) {
     reply.textContent = "Could not answer: " + e.message;
-    $("status").textContent = "If the page runs out of memory, choose 0.8B.";
+    status("Close other tabs and apps, then send again. Saved parts are kept.");
   }
   busy = false;
   $("send").textContent = "Send";
@@ -110,3 +123,10 @@ $("new").onclick = () => {
   localStorage.removeItem("kivren");
   $("chat").replaceChildren();
 };
+
+if (localStorage.getItem("kivren-starting")) {
+  localStorage.removeItem("kivren-starting");
+  status("The last start did not finish. Close other tabs, then send a message to retry.");
+} else {
+  load().catch((e) => status(e.message));
+}
