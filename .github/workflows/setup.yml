@@ -1,108 +1,38 @@
-name: Set up and deploy Kivren
+name: Build Kivren
 on:
-  push:
   workflow_dispatch:
+  push:
+    paths: ["kivren*.zip"]
 permissions:
   contents: write
-  pages: write
-  id-token: write
-concurrency:
-  group: pages
-  cancel-in-progress: false
 jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.pages.outputs.page_url }}
+  ipa:
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
-
-      - name: Unpack kivren.zip if it was uploaded
+      - name: Unpack the project
         run: |
-          shopt -s nullglob nocaseglob
-          zips=(kivren*.zip)
-          if [ ${#zips[@]} -eq 0 ]; then
-            test -f web/index.html || { echo "::error::Upload kivren.zip to the main page of the repo, then run this again."; exit 1; }
-            exit 0
-          fi
-          tmp=$(mktemp -d)
-          unzip -q "${zips[0]}" -x '.github/*' '__MACOSX/*' -d "$tmp"
-          page=$(find "$tmp" -path '*/web/index.html' | head -n 1)
-          test -n "$page" || { echo "::error::The zip has no web/index.html. Nothing was deleted."; exit 1; }
-          root=$(dirname "$(dirname "$page")")
-          keep=$(mktemp -d)
-          if [ -d Model ]; then mv Model "$keep/Model"; fi
-          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github -exec rm -rf {} +
-          cp -a "$root"/. .
-          if [ -d "$keep/Model" ]; then rm -rf Model; mv "$keep/Model" Model; fi
-
-      - name: Download the model once and split it
+          unzip -q kivren*.zip 'project/*' -d "$RUNNER_TEMP/k"
+      - name: Get the engine, model and project tool
         run: |
-          cat > /tmp/get_model.py <<'PY'
-          import json, os, shutil, time, urllib.request
-
-          REPO = "onnx-community/Qwen3.5-0.8B-Text-ONNX"
-          REV = "1e45daba048899e7f771657ada617ec49350aa91"
-          FILES = ["config.json", "generation_config.json", "tokenizer.json", "tokenizer_config.json",
-                   "chat_template.jinja", "onnx/model_q4.onnx", "onnx/model_q4.onnx_data"]
-          PART = 20 * 1024 * 1024
-          OUT = "Model"
-
-          try:
-              with open(f"{OUT}/manifest.json") as f:
-                  old = json.load(f)
-              if old["revision"] == REV and all(os.path.isfile(f"{OUT}/{p['path']}") and os.path.getsize(f"{OUT}/{p['path']}") == p["size"]
-                                                 for i in old["files"].values() for p in i["parts"]):
-                  print("Model already in the repo, skipping download.")
-                  raise SystemExit
-          except (OSError, ValueError, KeyError):
-              pass
-
-          shutil.rmtree(OUT, ignore_errors=True)
-          os.makedirs(f"{OUT}/parts")
-          files = {}
-          for name in FILES:
-              url = f"https://huggingface.co/{REPO}/resolve/{REV}/{name}"
-              for attempt in range(4):
-                  try:
-                      urllib.request.urlretrieve(url, "/tmp/download")
-                      break
-                  except Exception:
-                      if attempt == 3:
-                          raise
-                      time.sleep(10)
-              parts, total = [], 0
-              with open("/tmp/download", "rb") as src:
-                  while chunk := src.read(PART):
-                      path = f"parts/{name.replace('/', '_')}.{len(parts):03d}"
-                      with open(f"{OUT}/{path}", "wb") as dst:
-                          dst.write(chunk)
-                      parts.append({"path": path, "size": len(chunk)})
-                      total += len(chunk)
-              files[name] = {"size": total, "parts": parts}
-              print(name, total)
-          with open(f"{OUT}/manifest.json", "w") as f:
-              json.dump({"revision": REV, "files": files}, f)
-          PY
-          python3 /tmp/get_model.py
-
-      - name: Save files and model to the repo
+          cd "$RUNNER_TEMP/k/project"
+          curl -fL --retry 3 -o llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b9469/llama-b9469-xcframework.zip
+          unzip -q llama.zip -d llama
+          mv "$(find llama -type d -name llama.xcframework | head -n 1)" .
+          curl -fL --retry 3 -o model.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf
+          curl -fL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.43.0/xcodegen.zip
+          unzip -q xcodegen.zip -d tool
+      - name: Build the IPA
         run: |
-          git config user.name github-actions
-          git config user.email github-actions@users.noreply.github.com
-          git add -A
-          git add -f Model
-          git diff --cached --quiet || { git commit -qm "Kivren files and model"; git push; }
-
-      - name: Build the website with the model from the repo
+          cd "$RUNNER_TEMP/k/project"
+          tool/xcodegen/bin/xcodegen
+          xcodebuild -project Kivren.xcodeproj -scheme Kivren -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Kivren.app Payload/
+          zip -qry "$GITHUB_WORKSPACE/Kivren.ipa" Payload
+      - name: Publish to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rm -rf /tmp/site
-          cp -r web /tmp/site
-          rm -rf /tmp/site/model
-          cp -r Model /tmp/site/model
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: /tmp/site
-      - id: pages
-        uses: actions/deploy-pages@v4
+          gh release view kivren-ipa >/dev/null 2>&1 || gh release create kivren-ipa --title "Kivren app" --notes "Unsigned IPA"
+          gh release upload kivren-ipa Kivren.ipa --clobber
