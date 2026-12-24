@@ -1,0 +1,288 @@
+name: Build Kivren IPA
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  ipa:
+    runs-on: macos-26
+    steps:
+      - name: Write the app
+        run: |
+          mkdir -p app/Src && cd app
+          cat > project.yml <<'EOF'
+          name: Kivren
+          options: { bundleIdPrefix: com.kivren, deploymentTarget: { iOS: "17.0" } }
+          targets:
+            Kivren:
+              type: application
+              platform: iOS
+              sources: [Src, model.gguf]
+              dependencies: [{ framework: llama.xcframework, embed: true }]
+              info:
+                path: Info.plist
+                properties: { CFBundleDisplayName: Kivren, UILaunchScreen: {} }
+              settings: { SWIFT_VERSION: "5.0", TARGETED_DEVICE_FAMILY: "1,2" }
+          EOF
+          cat > Src/Engine.swift <<'EOF'
+          import Foundation
+          import llama
+
+          actor Engine {
+              private var model: OpaquePointer?
+              private var ctx: OpaquePointer?
+
+              func load() -> Bool {
+                  if ctx != nil { return true }
+                  guard let path = Bundle.main.path(forResource: "model", ofType: "gguf") else { return false }
+                  llama_backend_init()
+                  var mp = llama_model_default_params()
+                  mp.n_gpu_layers = 99
+                  model = llama_model_load_from_file(path, mp)
+                  guard model != nil else { return false }
+                  var cp = llama_context_default_params()
+                  cp.n_ctx = 4096
+                  cp.n_batch = 4096
+                  ctx = llama_init_from_model(model, cp)
+                  return ctx != nil
+              }
+
+              nonisolated func stream(_ prompt: String, temp: Float, limit: Int) -> AsyncStream<String> {
+                  AsyncStream { out in
+                      let task = Task { await self.run(prompt, temp, limit, out) }
+                      out.onTermination = { _ in task.cancel() }
+                  }
+              }
+
+              private func run(_ prompt: String, _ temp: Float, _ limit: Int, _ out: AsyncStream<String>.Continuation) {
+                  defer { out.finish() }
+                  guard load(), let ctx else { out.yield("The model could not load. Close other apps and retry."); return }
+                  let vocab = llama_model_get_vocab(model)
+                  var tokens = [llama_token](repeating: 0, count: prompt.utf8.count + 8)
+                  let n = llama_tokenize(vocab, prompt, Int32(prompt.utf8.count), &tokens, Int32(tokens.count), false, true)
+                  guard n > 0, n < 3900 else { out.yield("That message is too long."); return }
+                  llama_memory_clear(llama_get_memory(ctx), true)
+                  let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params())
+                  defer { llama_sampler_free(sampler) }
+                  llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.1, 0, 0))
+                  llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9, 1))
+                  llama_sampler_chain_add(sampler, llama_sampler_init_temp(temp))
+                  llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 0..<UInt32.max)))
+                  var status = tokens.withUnsafeMutableBufferPointer { llama_decode(ctx, llama_batch_get_one($0.baseAddress, n)) }
+                  var bytes: [UInt8] = []
+                  var count = 0
+                  while status == 0, count < min(limit, 4090 - Int(n)), !Task.isCancelled {
+                      var token = llama_sampler_sample(sampler, ctx, -1)
+                      if llama_vocab_is_eog(vocab, token) { break }
+                      var buf = [CChar](repeating: 0, count: 256)
+                      let len = llama_token_to_piece(vocab, token, &buf, 256, 0, false)
+                      if len > 0 { bytes += buf[0..<Int(len)].map { UInt8(bitPattern: $0) } }
+                      out.yield(String(decoding: bytes, as: UTF8.self))
+                      status = llama_decode(ctx, llama_batch_get_one(&token, 1))
+                      count += 1
+                  }
+              }
+          }
+          EOF
+          cat > Src/App.swift <<'EOF'
+          import SwiftUI
+          import AVFoundation
+
+          struct Message: Codable, Identifiable { var id = UUID(); var user: Bool; var text: String }
+          struct Chat: Codable, Identifiable {
+              var id = UUID()
+              var messages: [Message] = []
+              var title: String { messages.first.map { String($0.text.prefix(40)) } ?? "New chat" }
+          }
+
+          @MainActor @Observable final class Store {
+              var chats: [Chat]
+              var current: UUID
+              var busy = false
+              private var task: Task<Void, Never>?
+              private let engine = Engine()
+
+              init() {
+                  let saved = UserDefaults.standard.data(forKey: "chats").flatMap { try? JSONDecoder().decode([Chat].self, from: $0) } ?? []
+                  let list = saved.isEmpty ? [Chat()] : saved
+                  chats = list
+                  current = list[0].id
+                  Task { [engine] in _ = await engine.load() }
+              }
+              var index: Int { chats.firstIndex { $0.id == current } ?? 0 }
+              func save() { UserDefaults.standard.set(try? JSONEncoder().encode(chats), forKey: "chats") }
+              func newChat() {
+                  stop()
+                  if !chats[index].messages.isEmpty { chats.insert(Chat(), at: 0); current = chats[0].id }
+              }
+              func delete(_ id: UUID) {
+                  stop()
+                  chats.removeAll { $0.id == id }
+                  if chats.isEmpty { chats = [Chat()] }
+                  if current == id { current = chats[0].id }
+                  save()
+              }
+              func stop() { task?.cancel() }
+              func send(_ text: String) {
+                  guard !busy else { return }
+                  chats[index].messages.append(Message(user: true, text: text))
+                  reply()
+              }
+              func regenerate() {
+                  guard !busy, chats[index].messages.last?.user == false else { return }
+                  chats[index].messages.removeLast()
+                  reply()
+              }
+              private func reply() {
+                  busy = true
+                  let d = UserDefaults.standard
+                  let system = d.string(forKey: "system") ?? "You are Kivren, a friendly assistant that is good at coding."
+                  var prompt = "<|im_start|>system\n\(system)<|im_end|>\n"
+                  for m in chats[index].messages.suffix(6) {
+                      prompt += "<|im_start|>\(m.user ? "user" : "assistant")\n\(m.text.prefix(2000))<|im_end|>\n"
+                  }
+                  prompt += "<|im_start|>assistant\n" + (d.bool(forKey: "think") ? "<think>\n" : "<think>\n\n</think>\n\n")
+                  let id = current, answer = Message(user: false, text: "…")
+                  chats[index].messages.append(answer)
+                  let stream = engine.stream(prompt, temp: Float(d.object(forKey: "temp") as? Double ?? 0.7), limit: d.object(forKey: "limit") as? Int ?? 768)
+                  task = Task {
+                      for await text in stream {
+                          if let c = chats.firstIndex(where: { $0.id == id }), let m = chats[c].messages.firstIndex(where: { $0.id == answer.id }) {
+                              chats[c].messages[m].text = text
+                          }
+                      }
+                      busy = false
+                      save()
+                  }
+              }
+          }
+
+          extension View {
+              @ViewBuilder func glass() -> some View {
+                  if #available(iOS 26, *) { glassEffect(.regular.interactive(), in: Capsule()) }
+                  else { background(.ultraThinMaterial, in: Capsule()) }
+              }
+          }
+
+          @main struct KivrenApp: App {
+              @AppStorage("dark") var dark = true
+              var body: some Scene { WindowGroup { ChatView().preferredColorScheme(dark ? .dark : .light).tint(.red) } }
+          }
+
+          struct ChatView: View {
+              @State var store = Store()
+              @State var input = ""
+              @State var showChats = false
+              @State var showSettings = false
+              @State var speaker = AVSpeechSynthesizer()
+
+              var body: some View {
+                  let messages = store.chats[store.index].messages
+                  VStack(spacing: 0) {
+                      HStack {
+                          icon("line.3.horizontal") { showChats = true }
+                          Spacer(); Text("Kivren").font(.headline); Spacer()
+                          icon("gearshape") { showSettings = true }
+                          icon("square.and.pencil") { store.newChat() }
+                      }.padding(.horizontal)
+                      ScrollViewReader { proxy in
+                          ScrollView {
+                              LazyVStack(spacing: 16) {
+                                  if messages.isEmpty {
+                                      Text("What can I help with?").font(.title2.bold()).padding(.top, 80)
+                                      ForEach(["Hi!", "Write a Python game", "Explain something simply", "Give me an app idea"], id: \.self) { s in
+                                          Button(s) { store.send(s) }.padding(12).glass()
+                                      }
+                                  }
+                                  ForEach(messages) { bubble($0) }
+                                  if !store.busy && messages.last?.user == false {
+                                      Button("Regenerate", systemImage: "arrow.clockwise") { store.regenerate() }.font(.footnote)
+                                  }
+                                  Color.clear.frame(height: 1).id("end")
+                              }.padding()
+                          }
+                          .scrollDismissesKeyboard(.interactively)
+                          .onChange(of: messages.last?.text) { proxy.scrollTo("end") }
+                      }
+                      HStack(alignment: .bottom) {
+                          TextField("Message Kivren", text: $input, axis: .vertical).lineLimit(1...5).padding(12).glass()
+                          icon(store.busy ? "stop.fill" : "arrow.up") {
+                              if store.busy { store.stop(); return }
+                              let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+                              if !text.isEmpty { input = ""; store.send(text) }
+                          }
+                      }.padding()
+                  }
+                  .sheet(isPresented: $showChats) { ChatList(store: store) }
+                  .sheet(isPresented: $showSettings) { SettingsView() }
+              }
+              func icon(_ name: String, _ action: @escaping () -> Void) -> some View {
+                  Button(action: action) { Image(systemName: name).frame(width: 44, height: 44) }.glass()
+              }
+              func bubble(_ m: Message) -> some View {
+                  HStack {
+                      if m.user { Spacer(minLength: 50) }
+                      Text(m.text).textSelection(.enabled).padding(m.user ? 12 : 0)
+                          .background(m.user ? Color.gray.opacity(0.2) : .clear, in: RoundedRectangle(cornerRadius: 20))
+                          .contextMenu {
+                              Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = m.text }
+                              Button("Read aloud", systemImage: "speaker.wave.2") { speaker.speak(AVSpeechUtterance(string: m.text)) }
+                              ShareLink(item: m.text)
+                          }
+                      if !m.user { Spacer(minLength: 0) }
+                  }
+              }
+          }
+
+          struct ChatList: View {
+              var store: Store
+              @State var search = ""
+              @Environment(\.dismiss) var dismiss
+              var body: some View {
+                  NavigationStack {
+                      List(store.chats.filter { c in search.isEmpty || c.messages.contains { $0.text.localizedCaseInsensitiveContains(search) } }) { chat in
+                          Button(chat.title) { store.stop(); store.current = chat.id; dismiss() }
+                              .swipeActions { Button("Delete", role: .destructive) { store.delete(chat.id) } }
+                      }.searchable(text: $search).navigationTitle("Chats")
+                  }
+              }
+          }
+
+          struct SettingsView: View {
+              @AppStorage("system") var system = "You are Kivren, a friendly assistant that is good at coding."
+              @AppStorage("temp") var temp = 0.7
+              @AppStorage("limit") var limit = 768
+              @AppStorage("think") var think = false
+              @AppStorage("dark") var dark = true
+              var body: some View {
+                  Form {
+                      Section("Personality") { TextField("Instructions", text: $system, axis: .vertical) }
+                      Section("Creativity: \(temp, specifier: "%.1f")") { Slider(value: $temp, in: 0.1...1.5) }
+                      Stepper("Reply length: \(limit)", value: $limit, in: 256...2048, step: 256)
+                      Toggle("Think before answering", isOn: $think)
+                      Toggle("Dark mode", isOn: $dark)
+                  }
+              }
+          }
+          EOF
+      - name: Get the engine and the model
+        run: |
+          cd app
+          curl -fL --retry 3 -o llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b9469/llama-b9469-xcframework.zip
+          unzip -q llama.zip -d llama
+          mv "$(find llama -type d -name llama.xcframework | head -n 1)" .
+          curl -fL --retry 3 -o model.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf
+      - name: Build the IPA
+        run: |
+          cd app
+          brew install xcodegen
+          xcodegen
+          xcodebuild -project Kivren.xcodeproj -scheme Kivren -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Kivren.app Payload/
+          zip -qry ../Kivren.ipa Payload
+      - name: Publish the IPA to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view kivren-ipa -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create kivren-ipa -R "$GITHUB_REPOSITORY" --title "Kivren app" --notes "Unsigned IPA"
+          gh release upload kivren-ipa Kivren.ipa --clobber -R "$GITHUB_REPOSITORY"
