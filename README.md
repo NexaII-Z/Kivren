@@ -8,9 +8,13 @@ The website runs the stock Qwen weights with a Kivren prompt. It is not a newly 
 2. In Settings > Pages, set Source to "GitHub Actions".
 3. Upload `kivren.zip` to the main page of the repo and wait for the Action to finish.
 
-The Action saves the model (about 570 MB) in the `Model` folder, and the website loads it from there. Each browser still downloads it once from your site.
-Finished parts are kept, so an interrupted download continues where it stopped.
-Clearing site data removes the saved copy.
+The Action saves the model (about 570 MB) in the `Model` folder.
+
+## Use the model
+1. Download these from onnx-community/Qwen3.5-0.8B-Text-ONNX on Hugging Face: config.json, generation_config.json,
+   tokenizer.json, tokenizer_config.json, chat_template.jinja, onnx/model_q4.onnx, onnx/model_q4.onnx_data.
+2. Open your site, tap Import model and select all 7 files. It loads automatically.
+The browser keeps a copy. Clearing site data removes it.
 
 ## Train
 Open training/train_kivren.ipynb in Google Colab, pick a T4 GPU and run all cells.

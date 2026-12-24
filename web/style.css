@@ -9,5 +9,5 @@ main{flex:1;overflow-y:auto;padding:12px;width:100%;max-width:760px;margin:auto}
 .user{background:var(--panel);border-radius:18px;padding:10px 14px;margin-left:15%}
 button,select,textarea{font:inherit;color:var(--text);background:var(--panel);border:1px solid transparent;border-radius:12px;padding:8px 12px}
 textarea{width:100%;resize:none;border-color:var(--accent)}
-.row{display:flex;gap:14px;align-items:center;margin-top:6px}#send{margin-left:auto;background:var(--accent);color:#fff}
+.row label{cursor:pointer}.row{display:flex;gap:14px;align-items:center;margin-top:6px}#send{margin-left:auto;background:var(--accent);color:#fff}
 #status{font-size:13px;opacity:.7;margin-bottom:6px}

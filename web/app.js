@@ -1,5 +1,5 @@
 import { env, AutoTokenizer, AutoModelForCausalLM, TextStreamer, InterruptableStoppingCriteria } from "https://cdn.jsdelivr.net/npm/@huggingface/transformers@4";
-import { prepareModel } from "./model-store.js";
+import { prepareModel, hasModel, importZip, importFiles } from "./model-store.js";
 
 env.allowLocalModels = false;
 env.useBrowserCache = false;
@@ -25,7 +25,7 @@ const status = (text) => { $("status").textContent = text; };
 
 async function start() {
   if (!navigator.gpu) throw new Error("This browser has no WebGPU. Try an up to date Chrome or Safari.");
-  await prepareModel(status);
+  await prepareModel();
   status("Starting the model");
   localStorage.setItem("kivren-starting", "1");
   try {
@@ -105,7 +105,7 @@ async function ask(question) {
     $("status").textContent = "Ready. Answers can be wrong.";
   } catch (e) {
     reply.textContent = "Could not answer: " + e.message;
-    status("Close other tabs and apps, then send again. Saved parts are kept.");
+    status("Close other tabs and apps, then send again. Your imported model is kept.");
   }
   busy = false;
   $("send").textContent = "Send";
@@ -128,5 +128,22 @@ if (localStorage.getItem("kivren-starting")) {
   localStorage.removeItem("kivren-starting");
   status("The last start did not finish. Close other tabs, then send a message to retry.");
 } else {
-  load().catch((e) => status(e.message));
+  hasModel().then((yes) => (yes ? load() : status("Tap Import model and choose your model files."))).catch((e) => status(e.message));
 }
+$("zip").onchange = async () => {
+  const files = [...$("zip").files];
+  if (!files.length || busy) return;
+  busy = true;
+  try {
+    await loading?.catch(() => {});
+    await (await loading)?.model.dispose();
+    loading = null;
+    if (files.length === 1 && files[0].name.endsWith(".zip")) await importZip(files[0], status);
+    else await importFiles(files, status);
+    await load();
+  } catch (e) {
+    status(e.message);
+  }
+  busy = false;
+  $("zip").value = "";
+};
