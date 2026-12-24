@@ -36,12 +36,14 @@ jobs:
                   guard let path = Bundle.main.path(forResource: "model", ofType: "gguf") else { return false }
                   llama_backend_init()
                   var mp = llama_model_default_params()
-                  mp.n_gpu_layers = 99
+                  mp.n_gpu_layers = 0
                   model = llama_model_load_from_file(path, mp)
                   guard model != nil else { return false }
                   var cp = llama_context_default_params()
                   cp.n_ctx = 4096
                   cp.n_batch = 4096
+                  cp.offload_kqv = false
+                  cp.op_offload = false
                   ctx = llama_init_from_model(model, cp)
                   return ctx != nil
               }
@@ -55,12 +57,14 @@ jobs:
 
               private func run(_ prompt: String, _ temp: Float, _ limit: Int, _ out: AsyncStream<String>.Continuation) {
                   defer { out.finish() }
+                  out.yield("Loading the model")
                   guard load(), let ctx else { out.yield("The model could not load. Close other apps and retry."); return }
                   let vocab = llama_model_get_vocab(model)
                   var tokens = [llama_token](repeating: 0, count: prompt.utf8.count + 8)
                   let n = llama_tokenize(vocab, prompt, Int32(prompt.utf8.count), &tokens, Int32(tokens.count), false, true)
                   guard n > 0, n < 3900 else { out.yield("That message is too long."); return }
                   llama_memory_clear(llama_get_memory(ctx), true)
+                  out.yield("Reading your message")
                   let sampler = llama_sampler_chain_init(llama_sampler_chain_default_params())
                   defer { llama_sampler_free(sampler) }
                   llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.1, 0, 0))
@@ -80,6 +84,8 @@ jobs:
                       status = llama_decode(ctx, llama_batch_get_one(&token, 1))
                       count += 1
                   }
+                  if status != 0 { out.yield(String(decoding: bytes, as: UTF8.self) + "\n[Engine error \(status)]") }
+                  else if bytes.isEmpty && !Task.isCancelled { out.yield("The model returned an empty reply.") }
               }
           }
           EOF
