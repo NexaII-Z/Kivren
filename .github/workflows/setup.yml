@@ -37,6 +37,12 @@ jobs:
           sips -s format png -z 1024 1024 icon.png --out "$set_dir/icon.png"
           echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$set_dir/Contents.json"
           sed -i '' 's/SWIFT_VERSION: "5.0",/SWIFT_VERSION: "5.0", ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon,/' "$RUNNER_TEMP/k/project/project.yml"
+      - name: Get the GGUF engine
+        run: |
+          cd "$RUNNER_TEMP/k/project"
+          curl -fL --retry 3 -o llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b13683/llama-b13683-xcframework.zip
+          unzip -q llama.zip -d llama
+          mv "$(find llama -type d -name llama.xcframework | head -n 1)" .
       - name: Get the project tool
         run: |
           cd "$RUNNER_TEMP/k/project"
