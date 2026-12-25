@@ -10,6 +10,7 @@ struct AddModelView: View {
     @State var found: [AIModel] = []
     @State var picked: Set<AIModel> = []
     @State var query = ""
+    @AppStorage("freeOnly") var freeOnly = true
     @State var loading = false
     @State var error = ""
     @State var attempt = 0
@@ -22,6 +23,10 @@ struct AddModelView: View {
         var a = address.trimmingCharacters(in: .whitespacesAndNewlines)
         while a.hasSuffix("/") { a.removeLast() }
         return a
+    }
+    var hasFree: Bool { found.contains { $0.free == true } }
+    var visible: [AIModel] {
+        found.filter { (query.isEmpty || $0.model.localizedCaseInsensitiveContains(query)) && (!freeOnly || !hasFree || $0.free == true) }
     }
     // A new value here restarts the check.
     var request: String { "\(trimmed)|\(provider?.rawValue ?? "")|\(base)|\(attempt)" }
@@ -54,14 +59,16 @@ struct AddModelView: View {
                     Button("Try again") { attempt += 1 }
                 }
                 if !found.isEmpty {
-                    Section("Choose models (\(found.count))") {
+                    Section("Choose models (\(visible.count))") {
+                        if hasFree { Toggle("Free only", isOn: $freeOnly) }
                         TextField("Search models", text: $query).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        ForEach(found.filter { query.isEmpty || $0.model.localizedCaseInsensitiveContains(query) }) { m in
+                        ForEach(visible) { m in
                             Button {
                                 if picked.contains(m) { picked.remove(m) } else { picked.insert(m) }
                             } label: {
                                 HStack {
                                     Text(m.model).foregroundStyle(.primary)
+                                    if m.free == true { Text("Free").font(.caption2.bold()).foregroundStyle(.green) }
                                     Spacer()
                                     Image(systemName: picked.contains(m) ? "checkmark.circle.fill" : "circle")
                                 }

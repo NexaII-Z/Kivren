@@ -11,6 +11,8 @@ targets:
         CFBundleDisplayName: Kivren
         NSPhotoLibraryUsageDescription: Show recent photos so you can attach them.
         UILaunchScreen: {}
+        BGTaskSchedulerPermittedIdentifiers: [com.kivren.Kivren.reply.*]
+        UIBackgroundModes: [processing]
         NSMicrophoneUsageDescription: Kivren uses the microphone to type what you say.
         NSSpeechRecognitionUsageDescription: Kivren turns your voice into text.
     settings: { SWIFT_VERSION: "5.0", TARGETED_DEVICE_FAMILY: "1,2" }

@@ -9,8 +9,12 @@ A chat and coding assistant for iPhone and iPad that runs on your own API keys. 
 - Detects OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, xAI, Cerebras, NVIDIA and Hugging Face keys.
 - DeepSeek, Mistral and other OpenAI-compatible servers can be chosen by hand.
 - Switch models from the chat screen.
+- Free models are listed first for OpenRouter and Gemini.
 
 **Chat**
+- Chats are named by the model. Long messages fold with Show more.
+- Sidebar with New, Search, Projects, Library and Code.
+- Replies can continue in the background on iOS 26, with a notification when done.
 - Compact menus for attachments and model selection.
 - Streaming replies, with the model's thinking shown separately when it is provided.
 - No built-in system prompt. Add your own rules and memory in Settings if you want them.
@@ -27,7 +31,7 @@ A chat and coding assistant for iPhone and iPad that runs on your own API keys. 
 - Copy, save and share code.
 
 ## Privacy
-- API keys are stored in the iOS Keychain on your device.
+- API keys are stored in the iOS Keychain, or in a protected file inside the app if the install can't use the Keychain.
 - Chats are stored on your device. Messages are sent to the provider you choose.
 - Web search sends your message to DuckDuckGo, or Wikipedia if that fails.
 - Some free models log prompts, so don't send secrets through them.

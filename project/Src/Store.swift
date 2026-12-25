@@ -4,7 +4,9 @@ struct Message: Codable, Identifiable { var id = UUID(); var user: Bool; var tex
 struct Chat: Codable, Identifiable {
     var id = UUID()
     var messages: [Message] = []
-    var title: String { messages.first.map { String($0.text.prefix(34)) } ?? "New chat" }
+    var name: String?
+    var project: UUID?
+    var title: String { name ?? messages.first.map { String($0.text.prefix(34)) } ?? "New chat" }
 }
 
 @MainActor @Observable final class Store {
@@ -12,6 +14,7 @@ struct Chat: Codable, Identifiable {
     var current: UUID
     var busy = false
     var filesChanged = 0
+    var projects: [Project] = UserDefaults.standard.data(forKey: "projects").flatMap { try? JSONDecoder().decode([Project].self, from: $0) } ?? []
     var steps: [String] = []
     var models: [AIModel] = UserDefaults.standard.data(forKey: "models").flatMap { try? JSONDecoder().decode([AIModel].self, from: $0) } ?? []
     var selected = UserDefaults.standard.string(forKey: "selected") ?? ""
@@ -44,10 +47,40 @@ struct Chat: Codable, Identifiable {
     private func saveModels() { UserDefaults.standard.set(try? JSONEncoder().encode(models), forKey: "models") }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(chats), forKey: "chats") }
     func stop() { task?.cancel() }
-    func newChat() {
+    func newChat(project: UUID? = nil) {
         stop()
-        if let empty = chats.first(where: { $0.messages.isEmpty }) { current = empty.id }
-        else { chats.insert(Chat(), at: 0); current = chats[0].id }
+        if let empty = chats.firstIndex(where: { $0.messages.isEmpty }) { chats[empty].project = project; current = chats[empty].id }
+        else { chats.insert(Chat(project: project), at: 0); current = chats[0].id }
+    }
+    func addProject(_ name: String) { projects.append(Project(name: name)); saveProjects() }
+    func removeProjects(_ rows: IndexSet) {
+        let gone = Set(rows.map { projects[$0].id })
+        projects.remove(atOffsets: rows)
+        for i in chats.indices where chats[i].project.map(gone.contains) == true { chats[i].project = nil }
+        saveProjects()
+        save()
+    }
+    func setInstructions(_ text: String, for id: UUID) {
+        if let i = projects.firstIndex(where: { $0.id == id }) { projects[i].instructions = text; saveProjects() }
+    }
+    private func saveProjects() { UserDefaults.standard.set(try? JSONEncoder().encode(projects), forKey: "projects") }
+    // The model reads the first real message and names the chat.
+    private func nameChat(_ id: UUID, _ model: AIModel, _ message: String) {
+        guard chats.first(where: { $0.id == id })?.name == nil, !Self.smallTalk(message), let key = Keys.read(model.base) else { return }
+        Task {
+            var text = ""
+            let ask = "Write a title of at most five words for a chat that starts with the message below. Use the message's language. Reply with the title only.\n\n" + message.prefix(600)
+            do {
+                for try await piece in API.stream(model, key: key, system: "", turns: [Turn(role: "user", text: ask)], thinking: "none") {
+                    if case .text(let t) = piece { text += t }
+                }
+            } catch { return }
+            let answer = text.components(separatedBy: "</think>").last ?? ""
+            let line = answer.split(separator: "\n").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"'*#.")) }.last { !$0.isEmpty }
+            guard let line, let c = chats.firstIndex(where: { $0.id == id }) else { return }
+            chats[c].name = String(line.prefix(48))
+            save()
+        }
     }
     func delete(_ id: UUID) {
         stop()
@@ -65,12 +98,14 @@ struct Chat: Codable, Identifiable {
     func send(_ text: String, file: String?, context: String?) {
         guard !busy, model != nil else { return }
         chats[index].messages.append(Message(user: true, text: text, file: file, context: context))
+        if let model { nameChat(current, model, text) }
         reply()
     }
     private func reply() {
         guard let model else { return }
         busy = true
         let id = current
+        Background.shared.begin { [weak self] in self?.stop() }
         task = Task {
             let d = UserDefaults.standard
             let question = chats.first { $0.id == id }?.messages.last { $0.user }?.text ?? ""
@@ -123,7 +158,7 @@ struct Chat: Codable, Identifiable {
                 }
                 let answerID = made.id, answer = made.text
                 steps.append("Checking")
-                let result = await Tester.check(question, answer)
+                let result = await Tester.check(question, answer, chat: id)
                 if let result, result.retry, attempt < tries - 1 {
                     // This draft is replaced by the next one, so it is folded away.
                     steps.append("Problems found")
@@ -148,6 +183,8 @@ struct Chat: Codable, Identifiable {
             steps.append("Done")
             busy = false
             save()
+            let chat = chats.first { $0.id == id }
+            Background.shared.end(title: chat?.title ?? "Kivren", success: !Task.isCancelled && chat?.messages.last?.error != true)
         }
     }
     static func smallTalk(_ text: String) -> Bool {
@@ -157,11 +194,13 @@ struct Chat: Codable, Identifiable {
     }
     private func isBuild(_ text: String, _ id: UUID) -> Bool {
         let words = Set(text.lowercased().split { !$0.isLetter }.map(String.init))
-        let make: Set<String> = ["make", "create", "build", "code", "write", "generate", "develop", "design"]
-        let thing: Set<String> = ["game", "app", "website", "webpage", "page", "site", "calculator", "script", "program", "tool", "html", "clock", "timer", "todo"]
+        let make: Set<String> = ["make", "create", "build", "code", "write", "generate", "develop", "design",
+                                 "اصنع", "اعمل", "سوي", "سو", "انشئ", "أنشئ", "صمم", "اكتب", "برمج", "ابني"]
+        let thing: Set<String> = ["game", "app", "website", "webpage", "page", "site", "calculator", "script", "program", "tool", "html", "clock", "timer", "todo",
+                                  "لعبة", "لعبه", "تطبيق", "موقع", "صفحة", "صفحه", "برنامج", "حاسبة", "حاسبه"]
         if !words.isDisjoint(with: make) && !words.isDisjoint(with: thing) { return true }
         // Follow-ups in a chat that already has files.
-        let change: Set<String> = ["add", "change", "fix", "make", "improve", "update", "remove"]
+        let change: Set<String> = ["add", "change", "fix", "make", "improve", "update", "remove", "أضف", "اضف", "غير", "صلح", "أصلح", "حسن", "احذف"]
         let hasFiles = chats.first { $0.id == id }?.messages.contains { $0.files != nil } ?? false
         return hasFiles && !words.isDisjoint(with: change)
     }
@@ -174,7 +213,8 @@ struct Chat: Codable, Identifiable {
     private func generate(_ id: UUID, _ model: AIModel, notes: String, thinking: String, building: Bool) async -> (id: UUID, text: String)? {
         let d = UserDefaults.standard
         // There is no built-in system prompt. Only what you typed in Settings is sent.
-        let system = [d.string(forKey: "instructions"), d.string(forKey: "memory")]
+        let project = chats.first { $0.id == id }?.project
+        let system = [d.string(forKey: "instructions"), d.string(forKey: "memory"), projects.first { $0.id == project }?.instructions]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }.joined(separator: "\n")
         let history = chats.first { $0.id == id }?.messages ?? []
@@ -191,7 +231,7 @@ struct Chat: Codable, Identifiable {
             if let c = m.context { body += "\n\nAttached file:\n" + c.prefix(30000) }
             if i == lastUser && !notes.isEmpty { body += "\n\n" + notes }
             if i == lastUser && building {
-                body += "\n\n(Give complete files in code blocks with the file name on the first line, like ```html index.html, preferring a single file, then briefly explain how it works and how to use it.)"
+                body += "\n\n(Give complete files in code blocks with the file name on the first line, like ```html index.html, preferring a single file. Anything interactive must work by touch on a phone screen. Then briefly explain how it works and how to use it.)"
             }
             body = body.trimmingCharacters(in: .whitespacesAndNewlines)
             if body.isEmpty { continue }

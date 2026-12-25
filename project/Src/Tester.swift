@@ -1,3 +1,4 @@
+import UIKit
 import WebKit
 
 @MainActor enum Tester {
@@ -17,7 +18,7 @@ import WebKit
         if q.contains("index.html") && !a.contains("```html") { found.append("Send the complete index.html in an ```html index.html block.") }
         return found
     }
-    static func check(_ question: String, _ answer: String) async -> (report: String, retry: Bool)? {
+    static func check(_ question: String, _ answer: String, chat: UUID) async -> (report: String, retry: Bool)? {
         var lines: [String] = []
         var retry = false
         for (i, block) in answer.components(separatedBy: "```").enumerated() where i % 2 == 1 {
@@ -30,11 +31,11 @@ import WebKit
                     lines.append("$ \(line)\n\(out)") }
                 retry = true
             } else if ["js", "javascript"].contains(language), !["document", "window", "require(", "import "].contains(where: { code.contains($0) }) {
-                let out = await Task.detached { Tools.run(code) }.value
+                let out = await Tools.run(code)
                 lines.append("JavaScript output:\n" + out.prefix(800))
                 if out.contains("Error:") { retry = true; lines.append("Send the complete corrected file again.") }
             } else if language == "html" {
-                let (errors, summary) = await page(code)
+                guard let (errors, summary) = await page(code, answer: answer, chat: chat) else { continue }
                 lines.append(errors.isEmpty ? "HTML test: no script errors. " + summary : "HTML test failed:\n" + errors)
                 if !errors.isEmpty { retry = true; lines.append("Send the complete corrected file again.") }
             }
@@ -56,22 +57,38 @@ import WebKit
         case "cat": return String((text ?? "No such file").prefix(1500))
         case "run":
             guard let text else { return "No such file" }
-            return await Task.detached { Tools.run(text) }.value
+            return await Tools.run(text)
         case "calc": return Tools.calculate(arg)
         default: return "Unknown command. Use ls, cat, run, calc."
         }
     }
-    static func page(_ html: String) async -> (String, String) {
+    // The page is tested next to the other files of the reply, so style.css and script.js load.
+    static func page(_ html: String, answer: String, chat: UUID) async -> (String, String)? {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("check-" + UUID().uuidString)
+        let earlier = Tools.workspace.appendingPathComponent(String(chat.uuidString.prefix(8)))
+        if (try? files.copyItem(at: earlier, to: folder)) == nil { try? files.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? files.removeItem(at: folder) }
+        for (i, block) in answer.components(separatedBy: "```").enumerated() where i % 2 == 1 {
+            guard let found = Output.file(in: block) else { continue }
+            try? found.text.write(to: folder.appendingPathComponent(found.name), atomically: true, encoding: .utf8)
+        }
+        let main = folder.appendingPathComponent("__check.html")
+        try? html.write(to: main, atomically: true, encoding: .utf8)
         let config = WKWebViewConfiguration()
         let spy = "window.__e=[];window.onerror=(m,s,l)=>{__e.push(m+' (line '+l+')')};console.error=(...a)=>__e.push(a.join(' '));window.alert=()=>{};"
         config.userContentController.addUserScript(WKUserScript(source: spy, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 700), configuration: config)
-        web.loadHTMLString(html, baseURL: nil)
+        web.loadFileURL(main, allowingReadAccessTo: folder)
         try? await Task.sleep(for: .seconds(1.5))
-        _ = try? await web.evaluateJavaScript("[...document.querySelectorAll('button')].slice(0,8).forEach(b=>b.click());document.body.click();['ArrowLeft','ArrowRight','ArrowUp',' '].forEach(k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true})));'ok'")
+        _ = await Tools.script(web, "[...document.querySelectorAll('button')].slice(0,8).forEach(b=>b.click());document.body.click();['ArrowLeft','ArrowRight','ArrowUp',' '].forEach(k=>document.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true})));return 'ok'", seconds: 4)
         try? await Task.sleep(for: .seconds(1))
-        let errors = (try? await web.evaluateJavaScript("__e.slice(0,5).join('\\n')")) as? String ?? "The page did not respond."
-        let summary = (try? await web.evaluateJavaScript("'Buttons: '+document.querySelectorAll('button').length+', canvas: '+document.querySelectorAll('canvas').length+', text: '+document.body.innerText.slice(0,150)")) as? String ?? ""
+        let errors = await Tools.script(web, "return __e.slice(0,5).join(String.fromCharCode(10))", seconds: 4)
+        guard let errors else {
+            // iOS pauses web pages in the background, so silence only counts while the app is open.
+            return UIApplication.shared.applicationState == .active ? ("The page froze, probably an endless loop.", "") : nil
+        }
+        let summary = await Tools.script(web, "return 'Buttons: '+document.querySelectorAll('button').length+', canvas: '+document.querySelectorAll('canvas').length", seconds: 4) ?? ""
         return (errors, summary)
     }
 }

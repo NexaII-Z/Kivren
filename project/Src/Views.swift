@@ -42,6 +42,9 @@ struct Home: View {
     @State var picking = false
     @State var addingModel = false
     @State var file: (name: String, text: String)?
+    @State var after: (() -> Void)?
+    @State var projects = false
+    @State var library = false
     @State var notice = ""
 
     var body: some View {
@@ -56,13 +59,15 @@ struct Home: View {
                     }
                 } else {
                     HStack(spacing: 0) {
-                        if panel { chatList.frame(width: wide * 0.25); Divider() }
+                        if panel { chatList.frame(width: max(wide * 0.25, min(wide * 0.65, 240))); Divider() }
                         chat
                         if showFiles { Divider(); filesPanel.frame(width: min(max(wide * 0.3, 150), 320)) }
                     }
                 }
             }.animation(.snappy, value: panel).animation(.snappy, value: showFiles)
         }
+        .sheet(isPresented: $projects) { ProjectsView(store: store, opened: { panel = false }) }
+        .sheet(isPresented: $library, onDismiss: { store.filesChanged += 1 }) { LibraryView() }
         .fullScreenCover(isPresented: $settings) { SettingsView(store: store) }
         .sheet(isPresented: $files, onDismiss: { store.filesChanged += 1 }) { Workspace() }
         .sheet(item: $viewing) { ref in
@@ -79,7 +84,8 @@ struct Home: View {
     }
 
     var chatList: some View {
-        Sidebar(store: store, close: { panel = false }, settings: { settings = true }).frame(maxWidth: .infinity)
+        Sidebar(store: store, close: { panel = false }, settings: { settings = true }, projects: { projects = true },
+                library: { library = true }, code: { files = true }).frame(maxWidth: .infinity)
     }
 
     func loadPhoto() {
@@ -112,7 +118,7 @@ struct Home: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         ForEach(messages.filter { $0.stage != "hidden" }) { m in
-                            Bubble(message: m, busy: store.busy, open: { viewing = FileRef(path: $0) }).id(m.id)
+                            Bubble(message: m, busy: store.busy, live: store.busy && m.id == messages.last?.id, open: { viewing = FileRef(path: $0) }).id(m.id)
                         }
                         if !store.busy && !messages.isEmpty {
                             Button("Regenerate", systemImage: "arrow.clockwise") { store.regenerate() }.font(.footnote)
@@ -158,6 +164,7 @@ struct Home: View {
                                        photos: { afterMenu { pickingPhoto = true } },
                                        files: { afterMenu { picking = true } },
                                        extra: $extra)
+                                .onDisappear(perform: runAfter)
                         }
                     Spacer()
                     Button { chooser = true } label: {
@@ -166,7 +173,7 @@ struct Home: View {
                             Image(systemName: "chevron.up.chevron.down").font(.caption2)
                         }.font(.footnote).padding(.horizontal, 12).padding(.vertical, 8).background(Color.gray.opacity(0.22), in: Capsule())
                     }
-                    .popover(isPresented: $chooser, arrowEdge: .bottom) { modelMenu }
+                    .popover(isPresented: $chooser, arrowEdge: .bottom) { modelMenu.onDisappear(perform: runAfter) }
                     Button {
                         if voice.on { voice.stop() } else { voice.start { input = $0 } }
                     } label: { Image(systemName: voice.on ? "stop.circle.fill" : "mic").font(.title3) }
@@ -212,15 +219,21 @@ struct Home: View {
         }.padding().frame(width: 280).presentationCompactAdaptation(.popover)
     }
 
+    // A menu has to be fully closed before something else can open.
     func afterMenu(_ action: @escaping () -> Void) {
+        after = action
         attaching = false
-        Task { try? await Task.sleep(for: .seconds(0.6)); action() }
     }
 
-    // The popover has to close before the panel can open.
     func addModel() {
+        after = { addingModel = true }
         chooser = false
-        Task { try? await Task.sleep(for: .seconds(0.6)); addingModel = true }
+    }
+
+    func runAfter() {
+        guard let action = after else { return }
+        after = nil
+        Task { try? await Task.sleep(for: .seconds(0.35)); action() }
     }
 
     func send() {
@@ -239,6 +252,7 @@ struct Home: View {
 struct Bubble: View {
     var message: Message
     var busy: Bool
+    var live: Bool
     var open: (String) -> Void
     @State var output: [Int: String] = [:]
     @State var speaker = AVSpeechSynthesizer()
@@ -253,7 +267,7 @@ struct Bubble: View {
         } else if message.user {
             VStack(alignment: .trailing) {
                 if let name = message.file { Label(name, systemImage: "doc").font(.caption) }
-                Text(message.text).textSelection(.enabled).padding(12).background(Color.gray.opacity(0.22), in: RoundedRectangle(cornerRadius: 22))
+                LongText(text: message.text, limit: 500, markdown: false).padding(12).background(Color.gray.opacity(0.22), in: RoundedRectangle(cornerRadius: 22))
             }.frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 50)
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -265,7 +279,7 @@ struct Bubble: View {
                     Label("Found a problem in the code, fixing it", systemImage: "wrench.and.screwdriver").font(.footnote).foregroundStyle(.secondary)
                 } else if message.stage == "writing" && busy {
                     if !thought || split.count > 1 {
-                        HStack { ProgressView(); Text("Writing the code (\(body.split(separator: "\n").count) lines)").font(.footnote).foregroundStyle(.secondary) }
+                        LiveCode(text: body)
                     }
                 } else {
                     reply(body)
@@ -290,7 +304,7 @@ struct Bubble: View {
             if i % 2 == 1 {
                 if saved.isEmpty || Output.file(in: parts[i]) == nil { code(parts[i], i) }
             } else if !parts[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text(LocalizedStringKey(parts[i].trimmingCharacters(in: .newlines))).textSelection(.enabled)
+                LongText(text: parts[i].trimmingCharacters(in: .newlines), limit: 1200, live: live)
             }
         }
     }
@@ -319,29 +333,49 @@ struct Sidebar: View {
     var store: Store
     var close: () -> Void
     var settings: () -> Void
+    var projects: () -> Void
+    var library: () -> Void
+    var code: () -> Void
+    @State var searching = false
     @State var query = ""
 
+    func row(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7).contentShape(Rectangle())
+        }.foregroundStyle(.primary)
+    }
+
+    var shown: [Chat] {
+        store.chats.filter { c in query.isEmpty || c.title.localizedCaseInsensitiveContains(query) || c.messages.contains { $0.text.localizedCaseInsensitiveContains(query) } }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Kivren").font(.title2.bold())
-            TextField("Search chats", text: $query).padding(12).glass(Capsule())
+            row("New", "square.and.pencil") { store.newChat(); close() }
+            row("Search", "magnifyingglass") { searching.toggle(); query = "" }
+            if searching { TextField("Search chats", text: $query).padding(10).glass(Capsule()) }
+            row("Projects", "folder", projects)
+            row("Library", "books.vertical", library)
+            row("Code", "chevron.left.forwardslash.chevron.right", code)
+            Divider()
+            Text("Recents").font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 VStack(spacing: 8) {
-                    ForEach(store.chats.filter { c in query.isEmpty || c.messages.contains { $0.text.localizedCaseInsensitiveContains(query) } }) { c in
+                    ForEach(shown) { c in
                         Button { store.stop(); store.current = c.id; close() } label: {
-                            Text(c.title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 12)
-                                .background(c.id == store.current ? Color.orange.opacity(0.25) : Color.gray.opacity(0.12), in: Capsule())
+                            VStack(alignment: .leading) {
+                                Text(c.title).lineLimit(1)
+                                if let p = store.projects.first(where: { $0.id == c.project }) { Text(p.name).font(.caption2).foregroundStyle(.secondary) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 9)
+                            .background(c.id == store.current ? Color.orange.opacity(0.25) : Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                         }.foregroundStyle(.primary)
                         .contextMenu { Button("Delete", systemImage: "trash", role: .destructive) { store.delete(c.id) } }
                     }
                 }
             }
-            HStack {
-                Button { store.newChat(); close() } label: { Label("Chat", systemImage: "square.and.pencil").bold().padding(14) }
-                    .foregroundStyle(.white).background(.orange, in: Capsule())
-                Spacer()
-                Round(icon: "gearshape", action: settings)
-            }
+            Round(icon: "gearshape", action: settings)
         }.padding().background(.regularMaterial)
     }
 }
@@ -392,7 +426,7 @@ struct SettingsView: View {
                     ShareLink("Export chats", item: store.chats.map { $0.messages.map { ($0.user ? "You: " : "Kivren: ") + $0.text }.joined(separator: "\n") }.joined(separator: "\n\n"))
                     Button("Delete all chats", role: .destructive) { confirm = true }
                 }
-                Section("About") { Text("Kivren v11.2. Models run through your own API keys, which are stored in the Keychain on this device. Messages are sent to the provider you choose.") }
+                Section("About") { Text("Kivren v12. Models run through your own API keys, which are stored on this device. Messages are sent to the provider you choose.") }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
