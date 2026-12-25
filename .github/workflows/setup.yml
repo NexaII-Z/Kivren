@@ -29,7 +29,7 @@ jobs:
       - name: Get the engine, model and project tool
         run: |
           cd "$RUNNER_TEMP/k/project"
-          curl -fL --retry 3 -o llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b9469/llama-b9469-xcframework.zip
+          curl -fL --retry 3 -o llama.zip https://github.com/ggml-org/llama.cpp/releases/download/b13683/llama-b13683-xcframework.zip
           unzip -q llama.zip -d llama
           mv "$(find llama -type d -name llama.xcframework | head -n 1)" .
           curl -fL --retry 3 -o model.gguf https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf
