@@ -10,16 +10,6 @@ enum Tools {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
-    static func saveFiles(_ text: String) {
-        for (i, block) in text.components(separatedBy: "```").enumerated() where i % 2 == 1 {
-            guard let end = block.firstIndex(of: "\n") else { continue }
-            let head = block[..<end].split(separator: " ")
-            guard head.count == 2 else { continue }
-            let name = (String(head[1]) as NSString).lastPathComponent
-            guard name.contains("."), !name.hasPrefix(".") else { continue }
-            try? String(block[block.index(after: end)...]).write(to: workspace.appendingPathComponent(name), atomically: true, encoding: .utf8)
-        }
-    }
     static func calculate(_ text: String) -> String {
         let regex = try! NSRegularExpression(pattern: "[0-9(][0-9 ().+*/^-]*[0-9)]")
         let js = JSContext()!

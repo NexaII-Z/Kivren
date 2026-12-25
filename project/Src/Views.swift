@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import UniformTypeIdentifiers
+import PhotosUI
 
 extension View {
     @ViewBuilder func glass<S: Shape>(_ shape: S) -> some View {
@@ -28,8 +29,12 @@ struct Home: View {
     @State var panel = false
     @State var settings = false
     @AppStorage("extra") var extra = false
+    @AppStorage("web") var web = false
     @State var files = false
-    @State var activity = false
+    @State var showFiles = false
+    @State var viewing: FileRef?
+    @State var pickingPhoto = false
+    @State var photo: PhotosPickerItem?
     @State var chooser = false
     @State var attaching = false
     @AppStorage("bigText") var bigText = false
@@ -43,24 +48,32 @@ struct Home: View {
         GeometryReader { geo in
             let wide = geo.size.width
             Group {
-                if panel && activity && wide < 600 {
+                if panel && showFiles && wide < 600 {
                     VStack(spacing: 0) {
                         chat.frame(height: geo.size.height * 0.55)
                         Divider()
-                        HStack(spacing: 0) { chatList; Divider(); activityView }
+                        HStack(spacing: 0) { chatList; Divider(); filesPanel }
                     }
                 } else {
                     HStack(spacing: 0) {
                         if panel { chatList.frame(width: wide * 0.25); Divider() }
                         chat
-                        if activity { Divider(); activityView.frame(width: wide * 0.25) }
+                        if showFiles { Divider(); filesPanel.frame(width: min(max(wide * 0.3, 150), 320)) }
                     }
                 }
-            }.animation(.snappy, value: panel).animation(.snappy, value: activity)
+            }.animation(.snappy, value: panel).animation(.snappy, value: showFiles)
         }
         .fullScreenCover(isPresented: $settings) { SettingsView(store: store) }
-        .sheet(isPresented: $files) { Workspace() }
-        .sheet(isPresented: $addingModel) { AddModelView(store: store) }
+        .sheet(isPresented: $files, onDismiss: { store.filesChanged += 1 }) { Workspace() }
+        .sheet(item: $viewing) { ref in
+            NavigationStack {
+                FileView(url: Tools.workspace.appendingPathComponent(ref.path), preview: ref.path.hasSuffix(".html"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { viewing = nil } } }
+            }
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .onChange(of: photo) { loadPhoto() }
         .dynamicTypeSize(bigText ? .xxLarge : .large)
         .tint(.orange)
     }
@@ -69,16 +82,18 @@ struct Home: View {
         Sidebar(store: store, close: { panel = false }, settings: { settings = true }).frame(maxWidth: .infinity)
     }
 
-    var activityView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack { Text("Activity").font(.caption.bold()); Spacer(); Button { activity = false } label: { Image(systemName: "xmark") } }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(store.steps.indices, id: \.self) { Text("• " + store.steps[$0]).font(.caption) }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+    func loadPhoto() {
+        guard let item = photo else { return }
+        Task {
+            if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
+                file = ("Photo", await ImageReader.describe(image))
             }
-            Button("Files", systemImage: "folder") { files = true }.font(.caption)
-        }.padding(8)
+            photo = nil
+        }
+    }
+
+    var filesPanel: some View {
+        FilesPanel(store: store, close: { showFiles = false }, open: { viewing = FileRef(path: $0) }, terminal: { files = true })
     }
 
     var chat: some View {
@@ -88,14 +103,17 @@ struct Home: View {
                 Round(icon: "line.3.horizontal") { panel.toggle() }
                 Button(store.modelName) { if store.model == nil { addingModel = true } else { chooser = true } }
                     .font(.headline).lineLimit(1).foregroundStyle(.primary)
+                    .padding(.horizontal, 14).padding(.vertical, 10).glass(Capsule())
                 Spacer()
-                Round(icon: "sidebar.right") { activity.toggle() }
+                Round(icon: "folder") { showFiles.toggle() }
                 Round(icon: "square.and.pencil") { store.newChat() }
             }.padding(.horizontal)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(messages) { Bubble(message: $0).id($0.id) }
+                        ForEach(messages.filter { $0.stage != "hidden" }) { m in
+                            Bubble(message: m, busy: store.busy, open: { viewing = FileRef(path: $0) }).id(m.id)
+                        }
                         if !store.busy && !messages.isEmpty {
                             Button("Regenerate", systemImage: "arrow.clockwise") { store.regenerate() }.font(.footnote)
                         }
@@ -115,7 +133,7 @@ struct Home: View {
                 }.frame(maxWidth: 700, alignment: .leading).padding(.horizontal, 30).padding(.bottom, 12)
             }
             if store.busy, let step = store.steps.last {
-                Button { activity = true } label: { Label(step, systemImage: "sparkles").font(.footnote) }
+                Label(step, systemImage: "sparkles").font(.footnote).foregroundStyle(.secondary)
             }
             composer
         }
@@ -130,18 +148,25 @@ struct Home: View {
             if !notice.isEmpty { Text(notice).font(.caption).foregroundStyle(.orange) }
             if let file { Button("\(file.name)  ✕", systemImage: "doc") { self.file = nil }.font(.caption) }
             if extra { Button("Extra thinking  ✕", systemImage: "brain") { extra = false }.font(.caption) }
+            if web { Button("Web search  ✕", systemImage: "globe") { web = false }.font(.caption) }
             VStack(alignment: .leading, spacing: 10) {
                 TextField("Ask Kivren", text: $input, axis: .vertical).lineLimit(1...6)
                 HStack(spacing: 14) {
-                    Button { attaching = true } label: { Image(systemName: "plus").font(.title3) }
-                        .sheet(isPresented: $attaching) {
-                            AttachSheet(attach: { file = ("Photo", $0); attaching = false },
-                                        files: { attaching = false; Task { try? await Task.sleep(for: .seconds(0.6)); picking = true } },
-                                        extra: $extra)
+                    Button { attaching = true } label: { Image(systemName: "plus").font(.title3).frame(width: 30, height: 30) }
+                        .popover(isPresented: $attaching, arrowEdge: .bottom) {
+                            AttachMenu(attach: { file = ("Photo", $0); attaching = false },
+                                       photos: { afterMenu { pickingPhoto = true } },
+                                       files: { afterMenu { picking = true } },
+                                       extra: $extra)
                         }
                     Spacer()
-                    Button("\(store.modelName) · \(effort)") { chooser = true }.font(.footnote).lineLimit(1)
-                        .popover(isPresented: $chooser) { modelMenu }
+                    Button { chooser = true } label: {
+                        HStack(spacing: 5) {
+                            Text("\(store.modelName) · \(effort)").lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                        }.font(.footnote).padding(.horizontal, 12).padding(.vertical, 8).background(Color.gray.opacity(0.22), in: Capsule())
+                    }
+                    .popover(isPresented: $chooser, arrowEdge: .bottom) { modelMenu }
                     Button {
                         if voice.on { voice.stop() } else { voice.start { input = $0 } }
                     } label: { Image(systemName: voice.on ? "stop.circle.fill" : "mic").font(.title3) }
@@ -187,6 +212,11 @@ struct Home: View {
         }.padding().frame(width: 280).presentationCompactAdaptation(.popover)
     }
 
+    func afterMenu(_ action: @escaping () -> Void) {
+        attaching = false
+        Task { try? await Task.sleep(for: .seconds(0.6)); action() }
+    }
+
     // The popover has to close before the panel can open.
     func addModel() {
         chooser = false
@@ -208,6 +238,8 @@ struct Home: View {
 
 struct Bubble: View {
     var message: Message
+    var busy: Bool
+    var open: (String) -> Void
     @State var output: [Int: String] = [:]
     @State var speaker = AVSpeechSynthesizer()
 
@@ -229,16 +261,36 @@ struct Bubble: View {
                 let split = message.text.replacingOccurrences(of: "<think>", with: "").components(separatedBy: "</think>")
                 if thought { Thinking(text: split[0], done: split.count > 1) }
                 let body = thought ? split.dropFirst().joined() : message.text
-                let parts = body.components(separatedBy: "```")
-                ForEach(parts.indices, id: \.self) { i in
-                    if i % 2 == 1 { code(parts[i], i) }
-                    else if !parts[i].isEmpty { Text(LocalizedStringKey(parts[i].trimmingCharacters(in: .newlines))).textSelection(.enabled) }
+                if message.stage == "draft" {
+                    Label("Found a problem in the code, fixing it", systemImage: "wrench.and.screwdriver").font(.footnote).foregroundStyle(.secondary)
+                } else if message.stage == "writing" && busy {
+                    if !thought || split.count > 1 {
+                        HStack { ProgressView(); Text("Writing the code (\(body.split(separator: "\n").count) lines)").font(.footnote).foregroundStyle(.secondary) }
+                    }
+                } else {
+                    reply(body)
                 }
-                HStack(spacing: 18) {
-                    Button { UIPasteboard.general.string = message.text } label: { Image(systemName: "doc.on.doc") }
-                    Button { speaker.speak(AVSpeechUtterance(string: message.text)) } label: { Image(systemName: "speaker.wave.2") }
-                    ShareLink(item: message.text) { Image(systemName: "square.and.arrow.up") }
-                }.foregroundStyle(.secondary).font(.footnote)
+                if message.stage == nil {
+                    HStack(spacing: 18) {
+                        Button { UIPasteboard.general.string = message.text } label: { Image(systemName: "doc.on.doc") }
+                        Button { speaker.speak(AVSpeechUtterance(string: message.text)) } label: { Image(systemName: "speaker.wave.2") }
+                        ShareLink(item: message.text) { Image(systemName: "square.and.arrow.up") }
+                    }.foregroundStyle(.secondary).font(.footnote)
+                }
+            }
+        }
+    }
+
+    // Files come first, then the explanation.
+    @ViewBuilder func reply(_ body: String) -> some View {
+        let parts = body.components(separatedBy: "```")
+        let saved = message.files ?? []
+        ForEach(saved, id: \.self) { path in FileCard(path: path) { open(path) } }
+        ForEach(parts.indices, id: \.self) { i in
+            if i % 2 == 1 {
+                if saved.isEmpty || Output.file(in: parts[i]) == nil { code(parts[i], i) }
+            } else if !parts[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(LocalizedStringKey(parts[i].trimmingCharacters(in: .newlines))).textSelection(.enabled)
             }
         }
     }
@@ -302,6 +354,7 @@ struct SettingsView: View {
     @AppStorage("dark") var dark = true
     @AppStorage("bigText") var bigText = false
     @AppStorage("extra") var extra = false
+    @AppStorage("web") var web = false
     @AppStorage("effort") var effort = "Normal"
     @State var confirm = false
     @State var learned: [String] = []
@@ -317,6 +370,7 @@ struct SettingsView: View {
                     Form {
                         Picker("Effort", selection: $effort) { ForEach(["Low", "Normal", "High"], id: \.self) { Text($0) } }
                         Toggle("Extra Thinking", isOn: $extra)
+                        Toggle("Web search", isOn: $web)
                     }.navigationTitle("Thinking")
                 }
                 NavigationLink("Personality and rules") {
@@ -338,7 +392,7 @@ struct SettingsView: View {
                     ShareLink("Export chats", item: store.chats.map { $0.messages.map { ($0.user ? "You: " : "Kivren: ") + $0.text }.joined(separator: "\n") }.joined(separator: "\n\n"))
                     Button("Delete all chats", role: .destructive) { confirm = true }
                 }
-                Section("About") { Text("Kivren v11. Models run through your own API keys, which are stored in the Keychain on this device. Messages are sent to the provider you choose.") }
+                Section("About") { Text("Kivren v11.2. Models run through your own API keys, which are stored in the Keychain on this device. Messages are sent to the provider you choose.") }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }

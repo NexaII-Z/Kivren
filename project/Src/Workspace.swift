@@ -3,8 +3,12 @@ import WebKit
 
 struct Web: UIViewRepresentable {
     var url: URL
-    func makeUIView(context: Context) -> WKWebView { WKWebView() }
-    func updateUIView(_ view: WKWebView, context: Context) { view.loadFileURL(url, allowingReadAccessTo: Tools.workspace) }
+    func makeUIView(context: Context) -> WKWebView {
+        let view = WKWebView()
+        view.loadFileURL(url, allowingReadAccessTo: Tools.workspace)
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
 }
 
 struct Workspace: View {
@@ -12,8 +16,8 @@ struct Workspace: View {
     @State var command = ""
     @State var output = "Commands: ls, cat file, run file.js, rm file, calc 2+2"
 
-    func url(_ name: String) -> URL { Tools.workspace.appendingPathComponent((name as NSString).lastPathComponent) }
-    func refresh() { names = ((try? FileManager.default.contentsOfDirectory(atPath: Tools.workspace.path)) ?? []).sorted() }
+    func url(_ name: String) -> URL { Tools.workspace.appendingPathComponent(name.contains("..") ? (name as NSString).lastPathComponent : name) }
+    func refresh() { names = Output.all().sorted() }
     func execute() {
         let p = command.split(separator: " ", maxSplits: 1).map(String.init)
         guard let name = p.first else { return }
@@ -49,6 +53,7 @@ struct FileView: View {
     var url: URL
     @State var text = ""
     @State var preview = false
+    @State var loaded = false
     var body: some View {
         Group {
             if preview { Web(url: url) }
@@ -59,10 +64,10 @@ struct FileView: View {
             if url.pathExtension == "html" { Button(preview ? "Edit" : "Preview") { save(); preview.toggle() } }
             ShareLink(item: url)
         }
-        .onAppear { text = (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+        .onAppear { if let t = try? String(contentsOf: url, encoding: .utf8) { text = t; loaded = true } }
         .onDisappear(perform: save)
     }
-    func save() { try? text.write(to: url, atomically: true, encoding: .utf8) }
+    func save() { guard loaded else { return }; try? text.write(to: url, atomically: true, encoding: .utf8) }
 }
 
 struct Thinking: View {

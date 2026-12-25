@@ -1,6 +1,5 @@
 import SwiftUI
 import Photos
-import PhotosUI
 import Vision
 
 enum ImageReader {
@@ -18,39 +17,38 @@ enum ImageReader {
     }
 }
 
-struct AttachSheet: View {
+struct AttachMenu: View {
     var attach: (String) -> Void
+    var photos: () -> Void
     var files: () -> Void
     @Binding var extra: Bool
+    @AppStorage("web") var web = false
     @State var images: [UIImage] = []
-    @State var picked: PhotosPickerItem?
-    @State var denied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            ScrollView(.horizontal) {
-                HStack {
-                    ForEach(images.indices, id: \.self) { i in
-                        Button { use(images[i]) } label: {
-                            Image(uiImage: images[i]).resizable().scaledToFill().frame(width: 90, height: 90).clipShape(RoundedRectangle(cornerRadius: 14))
+        VStack(alignment: .leading, spacing: 14) {
+            if !images.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(images.indices, id: \.self) { i in
+                            Button { use(images[i]) } label: {
+                                Image(uiImage: images[i]).resizable().scaledToFill().frame(width: 64, height: 64).clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
                         }
                     }
-                }
-            }.frame(height: 90)
-            if denied { Text("Photo access is off. You can still use Photos below.").font(.caption) }
-            PhotosPicker(selection: $picked, matching: .images) { Label("Photos", systemImage: "photo") }
+                }.frame(height: 64)
+            }
+            Button("Photos", systemImage: "photo", action: photos)
             Button("Files", systemImage: "doc", action: files)
+            Divider()
             Toggle("Extra Thinking", isOn: $extra)
-            Spacer()
+            Toggle("Web search", isOn: $web)
         }
         .padding()
-        .presentationDetents([.medium])
+        .frame(width: 280)
+        .fixedSize(horizontal: false, vertical: true)
+        .presentationCompactAdaptation(.popover)
         .onAppear(perform: load)
-        .onChange(of: picked) {
-            Task {
-                if let data = try? await picked?.loadTransferable(type: Data.self), let image = UIImage(data: data) { use(image) }
-            }
-        }
     }
     func use(_ image: UIImage) {
         Task { attach(await ImageReader.describe(image)) }
@@ -58,7 +56,7 @@ struct AttachSheet: View {
     func load() {
         PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
             DispatchQueue.main.async {
-                guard status == .authorized || status == .limited else { denied = true; return }
+                guard status == .authorized || status == .limited else { return }
                 let options = PHFetchOptions()
                 options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
                 options.fetchLimit = 20

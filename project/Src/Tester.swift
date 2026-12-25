@@ -18,7 +18,6 @@ import WebKit
         return found
     }
     static func check(_ question: String, _ answer: String) async -> (report: String, retry: Bool)? {
-        Tools.saveFiles(answer)
         var lines: [String] = []
         var retry = false
         for (i, block) in answer.components(separatedBy: "```").enumerated() where i % 2 == 1 {
@@ -33,11 +32,11 @@ import WebKit
             } else if ["js", "javascript"].contains(language), !["document", "window", "require(", "import "].contains(where: { code.contains($0) }) {
                 let out = await Task.detached { Tools.run(code) }.value
                 lines.append("JavaScript output:\n" + out.prefix(800))
-                if out.contains("Error:") { retry = true }
+                if out.contains("Error:") { retry = true; lines.append("Send the complete corrected file again.") }
             } else if language == "html" {
                 let (errors, summary) = await page(code)
                 lines.append(errors.isEmpty ? "HTML test: no script errors. " + summary : "HTML test failed:\n" + errors)
-                if !errors.isEmpty { retry = true }
+                if !errors.isEmpty { retry = true; lines.append("Send the complete corrected file again.") }
             }
         }
         let bad = problems(question, answer)

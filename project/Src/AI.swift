@@ -144,11 +144,11 @@ enum API {
         return Set(found.map { $0.model }).sorted().compactMap { name in found.first { $0.model == name } }
     }
 
-    static func stream(_ model: AIModel, key: String, system: String, turns: [Turn]) -> AsyncThrowingStream<Piece, Error> {
+    static func stream(_ model: AIModel, key: String, system: String, turns: [Turn], thinking: String) -> AsyncThrowingStream<Piece, Error> {
         AsyncThrowingStream { out in
             let task = Task {
                 do {
-                    try await run(model, key, system, turns, out)
+                    try await run(model, key, system, turns, thinking, out)
                     out.finish()
                 } catch { out.finish(throwing: error) }
             }
@@ -156,23 +156,35 @@ enum API {
         }
     }
 
-    private static func run(_ model: AIModel, _ key: String, _ system: String, _ turns: [Turn], _ out: AsyncThrowingStream<Piece, Error>.Continuation) async throws {
+    private static func run(_ model: AIModel, _ key: String, _ system: String, _ turns: [Turn], _ thinking: String, _ out: AsyncThrowingStream<Piece, Error>.Continuation) async throws {
         let claude = model.provider == .anthropic
         var messages: [[String: String]] = turns.map { ["role": $0.role, "content": $0.text] }
         var body: [String: Any] = ["model": model.model, "stream": true]
         if claude {
-            body["system"] = system
+            if !system.isEmpty { body["system"] = system }
             body["max_tokens"] = min(model.maxTokens ?? 4096, 16000)
-        } else {
+        } else if !system.isEmpty {
             messages.insert(["role": "system", "content": system], at: 0)
         }
         body["messages"] = messages
         var r = try request(model.base + (claude ? "/messages" : "/chat/completions"), model.provider, key)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (bytes, response) = try await URLSession.shared.bytes(for: r)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        // OpenRouter can limit thinking. Some models cannot switch it off,
+        // so a rejected setting is retried with a softer one, then with none.
+        var limits: [String?] = [nil]
+        if model.provider == .openrouter { limits = thinking == "none" ? ["none", "low", nil] : [thinking, nil] }
+        var opened: (URLSession.AsyncBytes, Int)?
+        for (i, limit) in limits.enumerated() {
+            var attempt = body
+            if let limit { attempt["reasoning"] = ["effort": limit] }
+            r.httpBody = try JSONSerialization.data(withJSONObject: attempt)
+            let (stream, response) = try await URLSession.shared.bytes(for: r)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            opened = (stream, code)
+            if (code != 400 && code != 422) || i == limits.count - 1 { break }
+        }
+        guard let (bytes, status) = opened else { return }
         if status != 200 {
             var data = Data()
             for try await byte in bytes {
