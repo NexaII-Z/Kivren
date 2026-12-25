@@ -183,8 +183,8 @@ struct Chat: Codable, Identifiable {
             steps.append("Done")
             busy = false
             save()
-            let chat = chats.first { $0.id == id }
-            Background.shared.end(title: chat?.title ?? "Kivren", success: !Task.isCancelled && chat?.messages.last?.error != true)
+            let finished = chats.first { $0.id == id }
+            Background.shared.end(title: finished?.title ?? "Kivren", success: !Task.isCancelled && finished?.messages.last?.error != true)
         }
     }
     static func smallTalk(_ text: String) -> Bool {
