@@ -12,7 +12,20 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unpack the project
         run: |
-          unzip -q kivren*.zip 'project/*' -d "$RUNNER_TEMP/k"
+          unzip -q kivren*.zip 'project/*' 'train/*' -d "$RUNNER_TEMP/k"
+      - name: Make the training data
+        run: |
+          cd "$RUNNER_TEMP/k/train"
+          python3 make_data.py
+          zip -q "$GITHUB_WORKSPACE/training.zip" train.jsonl train_kivren.ipynb
+      - name: Add the app icon if icon.png is in the repo
+        run: |
+          [ -f icon.png ] || exit 0
+          set_dir="$RUNNER_TEMP/k/project/Src/Assets.xcassets/AppIcon.appiconset"
+          mkdir -p "$set_dir"
+          sips -s format png -z 1024 1024 icon.png --out "$set_dir/icon.png"
+          echo '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > "$set_dir/Contents.json"
+          sed -i '' 's/SWIFT_VERSION: "5.0",/SWIFT_VERSION: "5.0", ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon,/' "$RUNNER_TEMP/k/project/project.yml"
       - name: Get the engine, model and project tool
         run: |
           cd "$RUNNER_TEMP/k/project"
@@ -35,4 +48,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view kivren-ipa >/dev/null 2>&1 || gh release create kivren-ipa --title "Kivren app" --notes "Unsigned IPA"
-          gh release upload kivren-ipa Kivren.ipa --clobber
+          gh release upload kivren-ipa Kivren.ipa training.zip --clobber
