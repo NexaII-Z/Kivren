@@ -1,0 +1,70 @@
+lua variable local scope nil
+Use local for variables. Globals leak between files. Unset values are nil; only nil and false are falsy, so 0 and "" are true.
+===
+lua table array list insert remove length
+Arrays start at 1.
+local t = {10, 20}
+table.insert(t, 30)
+table.remove(t, 1)
+for i, v in ipairs(t) do print(i, v) end
+#t is reliable only without nil holes.
+===
+lua dictionary map key pairs count
+local ages = {sam = 12}
+ages.ana = 14
+local n = 0
+for name, age in pairs(ages) do n = n + 1 end
+#ages does not count named keys. pairs has no fixed order.
+===
+lua function return multiple arguments
+local function minmax(a, b)
+  if a < b then return a, b end
+  return b, a
+end
+local lo, hi = minmax(5, 2)
+===
+lua string concat format split
+"a" .. "b" joins. string.format("%d/%.2f", 3, 1.5)
+for word in string.gmatch("a,b,c", "[^,]+") do print(word) end
+===
+lua loop for while repeat
+for i = 10, 1, -1 do print(i) end
+while x > 0 do x = x - 1 end
+repeat x = x + 1 until x == 5
+Not equal is ~=. Lua has no +=, but Luau does.
+===
+lua class object metatable method self
+local Dog = {}
+Dog.__index = Dog
+function Dog.new(name) return setmetatable({name = name}, Dog) end
+function Dog:bark() print(self.name .. " woof") end
+Dog.new("Rex"):bark()
+===
+lua error pcall handle
+local ok, err = pcall(function() error("bad") end)
+if not ok then print(err) end
+===
+lua module require
+-- mathx.lua
+local M = {}
+function M.double(x) return x * 2 end
+return M
+-- main.lua
+local mathx = require("mathx")
+===
+lua sort search filter
+table.sort(t, function(a, b) return a > b end)
+local out = {}
+for _, v in ipairs(t) do
+  if v % 2 == 0 then out[#out + 1] = v end
+end
+===
+lua random shuffle
+math.random(1, 6)
+for i = #t, 2, -1 do
+  local j = math.random(i)
+  t[i], t[j] = t[j], t[i]
+end
+===
+lua snake game grid move
+Keep the snake as a list of cells. Each step: make a new head from head plus direction, end on wall or body hit, insert it at index 1, and if it is not on food remove the last cell. Block reversing direction.

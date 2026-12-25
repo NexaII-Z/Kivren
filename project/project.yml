@@ -1,0 +1,16 @@
+name: Kivren
+options: { bundleIdPrefix: com.kivren, deploymentTarget: { iOS: "17.0" } }
+targets:
+  Kivren:
+    type: application
+    platform: iOS
+    sources: [Src]
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Kivren
+        NSPhotoLibraryUsageDescription: Show recent photos so you can attach them.
+        UILaunchScreen: {}
+        NSMicrophoneUsageDescription: Kivren uses the microphone to type what you say.
+        NSSpeechRecognitionUsageDescription: Kivren turns your voice into text.
+    settings: { SWIFT_VERSION: "5.0", TARGETED_DEVICE_FAMILY: "1,2" }
