@@ -11,6 +11,7 @@ A chat and coding assistant for iPhone and iPad that runs on your own API keys. 
 - Switch models from the chat screen.
 
 **Chat**
+- Compact menus for attachments and model selection.
 - Streaming replies, with the model's thinking shown separately when it is provided.
 - No built-in system prompt. Add your own rules and memory in Settings if you want them.
 - Effort levels (Low, Normal, High) and Extra Thinking.
@@ -20,6 +21,8 @@ A chat and coding assistant for iPhone and iPad that runs on your own API keys. 
 
 **Code**
 - HTML and JavaScript in replies are run and checked, and errors are sent back to the model to fix.
+- Build requests get a short confirmation, then the finished files and an explanation.
+- Files panel: every file the AI makes, one folder per chat. HTML files run inside the app.
 - Built-in workspace with a file editor, HTML preview and a small command line.
 - Copy, save and share code.
 
